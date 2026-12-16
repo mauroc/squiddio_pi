@@ -70,8 +70,6 @@ logsWindow::logsWindow(squiddio_pi * plugin, wxWindow *pparent, wxWindowID id) :
 
     m_NmeaFileName = p_plugin->layerdir + wxFileName::GetPathSeparator() + _("nmea.txt");
 
-    bool ok = m_NmeaFile.Open(m_NmeaFileName, wxFile::write_append);
-
     // can't get the follwoing to work as expected:
     // the OnClose function only gets triggered by the closing of the parent window instead of this logsWindow.
 //     this->Connect( wxEVT_CLOSE_WINDOW, wxCloseEventHandler( logsWindow::OnClose ) );
@@ -235,9 +233,8 @@ void logsWindow::OnPaint(wxPaintEvent& event) {
         lastSentStr = _("Buffering NMEA events..");
     }
 
-    wxFont *g_pFontSmall;
-    g_pFontSmall = new wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
-    dc.SetFont(*g_pFontSmall);
+    wxFont fontSmall(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+    dc.SetFont(fontSmall);
 
     dc.Clear();
 
@@ -315,10 +312,15 @@ void logsWindow::SetSentence(wxString &sentence) {
             }
         }
 
+        // only buffer sentences if the user agreed to send them
+        if (!p_plugin->g_SendNmea) return;
+
         if (m_NmeaLog[last_id] == 0 || (curr_time - m_NmeaLog[last_id] > p_plugin->g_NmeaDownSample) ) {
 //             m_NmeaFile.Write(wxString::Format(wxT("%f"), curr_time_msec) + _T(",") + sentence);
-            m_NmeaFile.Write(wxString::Format(wxT("%i"), curr_time) + _T(",") + sentence);
-            wxTextFile::GetEOL();
+            if (!m_NmeaFile.IsOpened())
+                m_NmeaFile.Open(m_NmeaFileName, wxFile::write_append);
+            if (m_NmeaFile.IsOpened())
+                m_NmeaFile.Write(wxString::Format(wxT("%i"), curr_time) + _T(",") + sentence);
             m_NmeaLog[last_id] = curr_time;
         }
     }
@@ -326,13 +328,14 @@ void logsWindow::SetSentence(wxString &sentence) {
 
 wxString logsWindow::PostPosition(double lat, double lon, double sog, double cog) {
 
-    ssize_t length = m_NmeaFile.Length();
+    // SetSentence() opens it again
     if (m_NmeaFile.IsOpened())
         m_NmeaFile.Close();
 
     wxString nmea_seq = wxEmptyString;
 
-    if (p_plugin->g_SendNmea) {
+    if (p_plugin->g_SendNmea && ::wxFileExists(m_NmeaFileName)) {
+        wxULongLong length = wxFileName::GetSize(m_NmeaFileName);
         if (length < 150000) {
             // file is not too big to be read in memory.
             wxFile f( m_NmeaFileName );
@@ -367,7 +370,8 @@ wxString logsWindow::PostPosition(double lat, double lon, double sog, double cog
     wxString parameters;
     wxString url = p_plugin->g_DomainName+_T("/positions.json");
     parameters.Printf(_T("api_key=%s&email=%s&lat=%f&lon=%f&sog=%f&cog=%f&nmea=%s&source=ocpn&version=%s"),
-                        p_plugin->g_ApiKey.c_str(), p_plugin->g_Email.c_str(),lat, lon, sog, cog, nmea_seq, p_plugin->g_UrlVersion);
+                        p_plugin->UrlEncode(p_plugin->g_ApiKey), p_plugin->UrlEncode(p_plugin->g_Email), lat, lon, sog, cog,
+                        p_plugin->UrlEncode(nmea_seq), p_plugin->g_UrlVersion);
 
     _OCPN_DLStatus res = OCPN_postDataHttp(url , parameters, reply, 5);
 
@@ -376,12 +380,10 @@ wxString logsWindow::PostPosition(double lat, double lon, double sog, double cog
         if (::wxFileExists(m_NmeaFileName))
             ::wxRemoveFile(m_NmeaFileName);
         m_ErrorCondition = wxEmptyString;
-        bool ok = m_NmeaFile.Open(m_NmeaFileName, wxFile::write);
     } else {
         wxLogMessage(_T("squiddio_pi: Log update failed. Server unreachable. Check internet connection"));
         if (reply == wxEmptyString)
             reply = _T("{\"error\":\"Server unreachable\"}");
-        bool ok = m_NmeaFile.Open(m_NmeaFileName, wxFile::write_append);
     }
     return reply;
 }
@@ -390,37 +392,19 @@ wxString logsWindow::PostPosition(double lat, double lon, double sog, double cog
 void logsWindow::ShowFriendsLogs() {
     wxString layerContents;
     wxString request_url;
-    bool isLayerUpdate;
 
     request_url.Printf(_T("/connections.xml?api_key=%s&email=%s&source=ocpn&version=%s"),
-            p_plugin->g_ApiKey.c_str(), p_plugin->g_Email.c_str(), p_plugin->g_UrlVersion);
+            p_plugin->UrlEncode(p_plugin->g_ApiKey), p_plugin->UrlEncode(p_plugin->g_Email), p_plugin->g_UrlVersion);
 
     layerContents = p_plugin->DownloadLayer(request_url);
 
-    if (layerContents.length() > 200) {
-        isLayerUpdate = p_plugin->SaveLayer(layerContents, m_LogsFilePath);
-        if (isLayerUpdate) {
-            if (m_LogsLayer) {
-                // hide and delete the current logs layer
-                m_LogsLayer->SetVisibleOnChart(false);
-                p_plugin->RenderLayerContentsOnChart(m_LogsLayer);
+    if (layerContents.length() > 200 && p_plugin->IsValidGpx(layerContents, false)
+            && p_plugin->SaveLayer(layerContents, m_LogsFilePath)) {
+        DisplayLogsLayer();
+        RequestRefresh(m_parent_window);
 
-                wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
-                while (node) {
-                    Poi *rp = node->GetData();
-                    if (rp->m_LayerID == m_LogsLayer->m_LayerID) // poi belongs to logs layer
-                        p_plugin->HidePOI(rp);
-                    node = node->GetNext();
-                }
-                RequestRefresh(m_parent_window);
-                p_plugin->pLayerList->DeleteObject(m_LogsLayer);
-            }
-
-            DisplayLogsLayer();
-
-            p_plugin->g_LastLogsRcvd = wxDateTime::Now().GetTicks();
-            m_ErrorCondition = wxEmptyString;
-        }
+        p_plugin->g_LastLogsRcvd = wxDateTime::Now().GetTicks();
+        m_ErrorCondition = wxEmptyString;
     } else {
         m_ErrorCondition = _("Unable to retrieve friends logs: check your credentials and Follow List");
         Refresh(false);
@@ -431,6 +415,8 @@ void logsWindow::ShowFriendsLogs() {
 void logsWindow::DisplayLogsLayer() {
     if (::wxFileExists(m_LogsFilePath) && g_RetrieveSecs > 0) {
         wxString null_region;
+        // replaces the old one, and the one loaded by LoadLayers() at startup
+        p_plugin->RemoveLayerFile(m_LogsFilePath);
         m_LogsLayer = p_plugin->LoadLayer(m_LogsFilePath, null_region);
         m_LogsLayer->SetVisibleNames(false);
         p_plugin->RenderLayerContentsOnChart(m_LogsLayer);

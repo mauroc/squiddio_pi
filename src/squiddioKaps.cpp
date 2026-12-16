@@ -155,6 +155,8 @@ void squiddio_pi::DownloadSatImages() {
 
     wxLogMessage(_T("squiddio_pi: download sat. image: "));
 
+    if (!m_vp) return;   // no chart drawn yet
+
     double center_lat = m_vp->clat;
     double center_lon = m_vp->clon;
     double max_lat    = m_vp->lat_max;
@@ -230,7 +232,7 @@ void squiddio_pi::DownloadSatImages() {
             url_path.Append(_T("&m_lon=") + wxString::Format(wxT("%f"), max_lon));    // max longitude of viewport
         }
         url_path.Append(_T("&compressed=true"));
-        url_path.Append(_T("&squiddio_id=")+g_Email+_T("&api_key="+g_ApiKey));
+        url_path.Append(_T("&squiddio_id=")+UrlEncode(g_Email)+_T("&api_key=")+UrlEncode(g_ApiKey));
         url_path.Append(_T("&source=ocpn_plugin&version=") + g_UrlVersion); // plugin identifiers
 
         wxString download_message = wxString::Format(wxT("Downloading %i images... "), poi_count * num_zooms);

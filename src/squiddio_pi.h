@@ -215,6 +215,9 @@ public:
       void appendOSDirSlash( wxString* pString );
       wxString DownloadLayer(wxString url_path);
       bool SaveLayer(wxString,wxString);
+      void RemoveLayerFile(const wxString& file_path);
+      static bool IsValidGpx(const wxString& contents, bool need_points);
+      static wxString UrlEncode(const wxString& value);
       Layer * GetLocalLayer(void);
       Layer * LoadLayer(wxString, wxString);
       bool LoadLayers(wxString &path);
@@ -266,6 +269,13 @@ private:
       wxCriticalSection m_pThreadCS; // protects the m_pThread pointer
       friend class SquiddioThread; // allow it to access our m_pThread
     
+      bool StartWaypoints();
+      void OnStartTimer(wxTimerEvent& event);
+      bool SaveViewPort(PlugIn_ViewPort *vp);
+      bool          m_bWaypointsReady;  // false until OpenCPN can take waypoints
+      int           m_iStartTicks;
+      wxTimer       m_StartTimer;
+
       bool SaveConfig(void);
       bool ShowType(Poi * wp);
       void PreferencesDialog(wxWindow* parent);
@@ -287,7 +297,6 @@ private:
       int           m_update_id;
       int           m_report_id;
       int           m_download_id;
-      bool          isLayerUpdate;
       wxString      local_region;
       wxString      m_rgn_to_dld;
       wxString      g_InvisibleLayers;
