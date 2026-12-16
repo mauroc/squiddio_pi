@@ -127,6 +127,7 @@ squiddio_pi::squiddio_pi(void *ppimgr) :
 	
     SetThreadRunning(false);
     m_vp = NULL;
+    m_bDownloadCancelled = false;
     local_sq_layer = NULL;
     g_LastLogSent = 0;
     g_LastLogsRcvd = 0;
@@ -334,7 +335,7 @@ bool squiddio_pi::DeInit(void) {
     RemoveCanvasContextMenuItem(m_report_id);
     RemoveCanvasContextMenuItem(m_download_id);
 
-    wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
+    PoiList::compatibility_iterator node = pPoiMan->GetWaypointList()->GetFirst();
     
     while (node) {
         Poi *rp = node->GetData();
@@ -700,7 +701,7 @@ void squiddio_pi::RenderLayerContentsOnChart(Layer *layer, bool save_config, boo
 
     // Process POIs in this layer
 
-    wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
+    PoiList::compatibility_iterator node = pPoiMan->GetWaypointList()->GetFirst();
 
     while (node) {
         Poi *rp = node->GetData();
@@ -744,7 +745,7 @@ bool squiddio_pi::ShowPOI(Poi * wp) {
         int NbrOfLinks = wp->m_HyperlinkList->GetCount();
 
         if( NbrOfLinks > 0 ) {
-            wxHyperlinkListNode *linknode = wp->m_HyperlinkList->GetFirst();
+            HyperlinkList::compatibility_iterator linknode = wp->m_HyperlinkList->GetFirst();
             while( linknode ) {
                 wp_link = linknode->GetData();
                 Plugin_Hyperlink *sq_link = new Plugin_Hyperlink;
@@ -790,7 +791,7 @@ bool squiddio_pi::ShowPOI(Poi * wp) {
 
         int NbrOfLinks = wp->m_HyperlinkList->GetCount();
         if( NbrOfLinks > 0 ) {
-            wxHyperlinkListNode *linknode = wp->m_HyperlinkList->GetFirst();
+            HyperlinkList::compatibility_iterator linknode = wp->m_HyperlinkList->GetFirst();
             while( linknode ) {
                 HyperLinkList_t *l_list = new HyperLinkList_t;
                 wp_link = linknode->GetData();
@@ -958,6 +959,7 @@ void squiddio_pi::OnContextMenuItemCallback(int id) {
 void squiddio_pi::RefreshLayer()
 {
     wxString layerContents;
+    m_bDownloadCancelled = false;
 
     if (CheckIsOnline())
         layerContents = DownloadLayer(
@@ -971,15 +973,21 @@ void squiddio_pi::RefreshLayer()
     gpxFilePath.Append(_T("SQ_") + m_rgn_to_dld + _T(".gpx"));
 
     // The POIs already on the chart and on disk are only replaced by good new ones
-    if (layerContents.length() == 0) {
+    if (m_bDownloadCancelled) {
+        wxLogMessage( _T("squiddio_pi: Download cancelled") );
+    } else if (layerContents.length() == 0) {
         wxLogMessage( _T("squiddio_pi: Server not responding. Check your Internet connection") );
-        wxMessageBox( _("Could not reach the sQuiddio server. Your saved POIs have not been changed.") );
-    } else if (layerContents.length() < 400) {
+        wxMessageBox( ServerDownMessage() + _T("\n\n") + _("Your saved POIs have not been changed.") );
+    } else if (layerContents.length() < 400 && !layerContents.Strip(wxString::both).StartsWith(_T("<"))) {
         wxLogMessage( _T("squiddio_pi: No destinations available for the region") );
         wxMessageBox( layerContents );
+    } else if (!IsValidGpx(layerContents, false)) {
+        // a web page, such as "502 Bad Gateway"
+        wxLogMessage( _T("squiddio_pi: The server returned an error page") );
+        wxMessageBox( ServerDownMessage() + _T("\n\n") + _("Your saved POIs have not been changed.") );
     } else if (!IsValidGpx(layerContents, true)) {
-        wxLogMessage( _T("squiddio_pi: The server did not return any POIs") );
-        wxMessageBox( _("The sQuiddio server did not return any POIs. Your saved POIs have not been changed.") );
+        wxLogMessage( _T("squiddio_pi: No destinations available for the region") );
+        wxMessageBox( _("sQuidd.io has no POIs for this region.") + _T("\n\n") + _("Your saved POIs have not been changed.") );
     } else if (SaveLayer(layerContents, gpxFilePath)) {
         RemoveLayerFile(gpxFilePath);
         Layer * new_layer = LoadLayer(gpxFilePath, m_rgn_to_dld);
@@ -987,7 +995,7 @@ void squiddio_pi::RefreshLayer()
         RenderLayerContentsOnChart(new_layer, true);
         wxLogMessage( _T("squiddio_pi: Local destinations have been updated") );
     } else
-        wxMessageBox( _("The downloaded POIs could not be saved. Your saved POIs have not been changed.") );
+        wxMessageBox( _("The downloaded POIs could not be saved.") + _T("\n\n") + _("Your saved POIs have not been changed.") );
 }
 
 // Take the layer loaded from this file off the chart and free it and its POIs
@@ -1037,6 +1045,13 @@ wxString squiddio_pi::UrlEncode(const wxString& value) {
     return res;
 }
 
+wxString squiddio_pi::ServerDownMessage()
+{
+    if (!CheckIsOnline())
+        return _("There is no Internet connection, so the sQuidd.io server cannot be reached.");
+    return _("The sQuidd.io server is not responding. It may be down. Please try again later.");
+}
+
 // Returns the server's reply, empty if it could not be reached
 wxString squiddio_pi::DownloadLayer(wxString url_path) {
 
@@ -1054,6 +1069,7 @@ wxString squiddio_pi::DownloadLayer(wxString url_path) {
     }
     else
         wxLogMessage(_T("Squiddio_pi: unable to connect to host"));
+    m_bDownloadCancelled = (result == OCPN_DL_ABORTED);
     if (wxFileExists( fn ))
         wxRemoveFile( fn );
     return res;

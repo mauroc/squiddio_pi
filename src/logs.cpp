@@ -405,6 +405,11 @@ void logsWindow::ShowFriendsLogs() {
 
         p_plugin->g_LastLogsRcvd = wxDateTime::Now().GetTicks();
         m_ErrorCondition = wxEmptyString;
+    } else if (layerContents.length() == 0 || layerContents.Strip(wxString::both).StartsWith(_T("<"))) {
+        // no reply, or a web page such as "502 Bad Gateway"
+        m_ErrorCondition = _("sQuidd.io server not responding");
+        Refresh(false);
+        wxLogMessage(_T("squiddio_pi: ")+m_ErrorCondition);
     } else {
         m_ErrorCondition = _("Unable to retrieve friends logs: check your credentials and Follow List");
         Refresh(false);

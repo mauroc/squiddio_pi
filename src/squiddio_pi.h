@@ -217,6 +217,8 @@ public:
       bool SaveLayer(wxString,wxString);
       void RemoveLayerFile(const wxString& file_path);
       static bool IsValidGpx(const wxString& contents, bool need_points);
+      wxString ServerDownMessage();
+      bool m_bDownloadCancelled;  // by the user, in the last DownloadLayer()
       static wxString UrlEncode(const wxString& value);
       Layer * GetLocalLayer(void);
       Layer * LoadLayer(wxString, wxString);

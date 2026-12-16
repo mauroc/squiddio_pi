@@ -108,6 +108,17 @@ bool squiddio_pi::ProcessZipFile(wxString chart_dir, wxString tmp_file)
     
     wxFile f( tmp_file );
     wxFileOffset zipped_file_length = f.Length();
+    char first = 0;
+    f.Read(&first, 1);
+    f.Seek(0);
+    if (first == '<') {
+        // a web page, such as "502 Bad Gateway"
+        f.Close();
+        wxRemoveFile(tmp_file);
+        wxLogMessage(_T("squiddio_pi: the server returned an error page"));
+        wxMessageBox(ServerDownMessage());
+        return false;
+    }
     if (zipped_file_length < 1000 ) {
         // not a valid zipped file, i.e. squiddio returned error condition 
         wxString res = wxEmptyString;
@@ -163,7 +174,7 @@ void squiddio_pi::DownloadSatImages() {
     double max_lon    = m_vp->lon_max;
 
 
-    wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
+    PoiList::compatibility_iterator node = pPoiMan->GetWaypointList()->GetFirst();
     PoiList temp_list;
     wxString id_str;
 
@@ -255,6 +266,10 @@ void squiddio_pi::DownloadSatImages() {
         else
         {
             wxLogMessage(_T("squiddio_pi: unable to connect to host"));
+            if (wxFileExists(tmp_file))
+                wxRemoveFile(tmp_file);
+            if (result != OCPN_DL_ABORTED)
+                wxMessageBox(ServerDownMessage());
         }
     }
 }
