@@ -36,6 +36,7 @@
 #include "version.h"
 
 #include "wx/jsonwriter.h"
+#include "pugixml.hpp"
 
 WX_DEFINE_LIST (LayerList);
 WX_DEFINE_LIST (HyperlinkList);
@@ -77,7 +78,7 @@ extern "C" DECL_EXP void destroy_pi(opencpn_plugin* p) {
 int period_secs(int period) {
     switch (period) {
     case 0: return 0;
-    case 1: return 85400;
+    case 1: return 86400;
     case 2: return 43200;
     case 3: return 3600;
     case 4: return 1800;
@@ -125,6 +126,14 @@ squiddio_pi::squiddio_pi(void *ppimgr) :
 	
 	
     SetThreadRunning(false);
+    m_vp = NULL;
+    m_bDownloadCancelled = false;
+    local_sq_layer = NULL;
+    g_LastLogSent = 0;
+    g_LastLogsRcvd = 0;
+    m_bWaypointsReady = false;
+    m_iStartTicks = 0;
+    m_StartTimer.Bind(wxEVT_TIMER, &squiddio_pi::OnStartTimer, this);
     g_squiddio_pi = this;
     g_bODAvailable = false;
 }
@@ -163,6 +172,9 @@ int squiddio_pi::Init(void) {
     AddLocaleCatalog( _T("opencpn-squiddio_pi") );
 
     m_plogs_window = NULL;
+    local_sq_layer = NULL;
+    m_bWaypointsReady = false;
+    m_iStartTicks = 0;
     g_PostPeriod = 0;
     g_RetrievePeriod = 0;
     g_LayerIdx = 0;
@@ -234,30 +246,6 @@ int squiddio_pi::Init(void) {
     SetCanvasContextMenuItemViz(m_download_id, true);
     
 
-    AddCustomWaypointIcon(_img_marina_grn, _T("marina_grn"), _T("Marina"));
-    AddCustomWaypointIcon(_img_anchor_blu, _T("anchor_blu"), _T("Anchorage"));
-    AddCustomWaypointIcon(_img_aton_gry, _T("aton_gry"), _T("AIS ATON Marker"));
-    AddCustomWaypointIcon(_img_aton_ora, _T("aton_ora"), _T("NDBC Buoy"));
-    AddCustomWaypointIcon(_img_aton_yel, _T("aton_yel"), _T("NDBC Ship"));
-    AddCustomWaypointIcon(_img_club_pur, _T("club_pur"), _T("Yacht Club"));
-    AddCustomWaypointIcon(_img_fuelpump_red, _T("fuelpump_red"), _T("Fuel Station"));
-    AddCustomWaypointIcon(_img_pier_yel, _T("pier_yel"), _T("Dock/Pier"));
-    AddCustomWaypointIcon(_img_ramp_azu, _T("ramp_azu"), _T("Boat Ramp"));
-    AddCustomWaypointIcon(_img_ramp_grn, _T("ramp_grn"), _T("Boat Yard"));
-    AddCustomWaypointIcon(_img_moorings_blu, _T("moorings_blu"), _T("Moorings Buoys"));
-    AddCustomWaypointIcon(_img_generic_grn, _T("generic_grn"), _T("Generic POI"));
-
-    AddCustomWaypointIcon(_img_logimg_N, _T("logimg_N"), _T("North"));
-    AddCustomWaypointIcon(_img_logimg_NE, _T("logimg_NE"), _T("North East"));
-    AddCustomWaypointIcon(_img_logimg_E, _T("logimg_E"), _T("East"));
-    AddCustomWaypointIcon(_img_logimg_SE, _T("logimg_SE"), _T("South East"));
-    AddCustomWaypointIcon(_img_logimg_S, _T("logimg_S"), _T("South"));
-    AddCustomWaypointIcon(_img_logimg_SW, _T("logimg_SW"), _T("South West"));
-    AddCustomWaypointIcon(_img_logimg_W, _T("logimg_W"), _T("West"));
-    AddCustomWaypointIcon(_img_logimg_NW, _T("logimg_NW"), _T("North West"));
-    AddCustomWaypointIcon(_img_logimg_C, _T("logimg_C"), _T("Checked in"));
-    AddCustomWaypointIcon(_img_logimg_U, _T("logimg_U"), _T("Unknown heading"));
-
     pLayerList = new LayerList;
     pPoiMan = new PoiMan;
     link = new Plugin_Hyperlink;
@@ -288,16 +276,7 @@ int squiddio_pi::Init(void) {
 //         wxLogMessage(laymsg);
 //         wxLogMessage(wxString::Format(_T("squiddio_pi: getting .gpx layer files from: %s")), layerdir.c_str() );
 
-        LoadLayers(layerdir);
-
-        Layer * l;
-        LayerList::iterator it;
-        int index = 0;
-        for (it = (*pLayerList).begin(); it != (*pLayerList).end(); ++it, ++index) {
-            l = (Layer *) (*it);
-            l->SetVisibleNames(false);
-            RenderLayerContentsOnChart(l);
-        }
+        LoadLayers(layerdir);   // shown by StartWaypoints()
     }
 
     //    This PlugIn needs a toolbar icon, so request its insertion
@@ -339,6 +318,7 @@ int squiddio_pi::Init(void) {
 }
 
 bool squiddio_pi::DeInit(void) {
+    m_StartTimer.Stop();
     RenderLayers(true);
     
     RemovePlugInTool(m_leftclick_tool_id);
@@ -353,8 +333,9 @@ bool squiddio_pi::DeInit(void) {
     RemoveCanvasContextMenuItem(m_retrieve_id);
     RemoveCanvasContextMenuItem(m_update_id);
     RemoveCanvasContextMenuItem(m_report_id);
+    RemoveCanvasContextMenuItem(m_download_id);
 
-    wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
+    PoiList::compatibility_iterator node = pPoiMan->GetWaypointList()->GetFirst();
     
     while (node) {
         Poi *rp = node->GetData();
@@ -374,6 +355,7 @@ bool squiddio_pi::DeInit(void) {
                 g_InvisibleLayers.Replace(l->m_LayerName + _T(";"), wxEmptyString);
             wxLogMessage(_T("squiddio_pi: Deleting .gpx file (per user setting): ") + l->m_LayerFileName );
         }
+        delete l;
     }
     SaveConfig();
     RequestRefresh(m_parent_window);
@@ -423,6 +405,9 @@ bool squiddio_pi::DeInit(void) {
     delete pPoiMan;
     delete link;
     delete m_plogs_window;
+    delete m_vp;
+    m_vp = NULL;
+    local_sq_layer = NULL;
     return true;
 }
 bool squiddio_pi::LoadConfig(void) {
@@ -444,7 +429,10 @@ bool squiddio_pi::LoadConfig(void) {
     pConf->Read(_T("Email"), &g_Email);
     pConf->Read(_T("ApiKey"), &g_ApiKey);
     pConf->Read(_T("OCPN"), &g_OCPN, true);
-    pConf->Read(_T("DomainName"), &g_DomainName, _T("http://squidd.io"));
+    pConf->Read(_T("DomainName"), &g_DomainName, _T("https://squidd.io"));
+    // Older versions saved the unencrypted address; the API key is sent to it.
+    if (g_DomainName == _T("http://squidd.io"))
+        g_DomainName = _T("https://squidd.io");
     
     pConf->Read(_T("ViewMarinas"), &g_ViewMarinas, true);
     pConf->Read(_T("ViewAnchorages"), &g_ViewAnchorages, true);
@@ -705,9 +693,15 @@ void squiddio_pi::RenderLayers(bool hidePOI) {
 
 void squiddio_pi::RenderLayerContentsOnChart(Layer *layer, bool save_config, bool hidePOI) {
 
+    // Ask OCPN_Draw once per layer, not for every POI, and only if it is in use
+    if (m_bWaypointsReady && !g_OCPN && !m_bDoneODAPIVersionCall) {
+        GetODAPI();
+        AddODIcons();
+    }
+
     // Process POIs in this layer
 
-    wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
+    PoiList::compatibility_iterator node = pPoiMan->GetWaypointList()->GetFirst();
 
     while (node) {
         Poi *rp = node->GetData();
@@ -734,17 +728,14 @@ void squiddio_pi::RenderLayerContentsOnChart(Layer *layer, bool save_config, boo
         SaveConfig();
 }
 bool squiddio_pi::ShowPOI(Poi * wp) {
+    if (!m_bWaypointsReady) return false;
+
     double lat = wp->m_lat;
     double lon = wp->m_lon;
     wxString name = wp->GetName();
     wxString m_GUID = wp->m_GUID;
     wxString m_iconname = wp->m_IconName;
     
-    if(!m_bDoneODAPIVersionCall) {
-        GetODAPI();
-        AddODIcons();
-    }
-
     if(g_OCPN) {
         PlugIn_Waypoint * pPoint = new PlugIn_Waypoint(lat, lon, m_iconname, name,
                 m_GUID);
@@ -754,7 +745,7 @@ bool squiddio_pi::ShowPOI(Poi * wp) {
         int NbrOfLinks = wp->m_HyperlinkList->GetCount();
 
         if( NbrOfLinks > 0 ) {
-            wxHyperlinkListNode *linknode = wp->m_HyperlinkList->GetFirst();
+            HyperlinkList::compatibility_iterator linknode = wp->m_HyperlinkList->GetFirst();
             while( linknode ) {
                 wp_link = linknode->GetData();
                 Plugin_Hyperlink *sq_link = new Plugin_Hyperlink;
@@ -767,6 +758,11 @@ bool squiddio_pi::ShowPOI(Poi * wp) {
         }
 
         bool added = AddSingleWaypoint(pPoint, false);
+        // OpenCPN made its own copy
+        pPoint->m_HyperlinkList->DeleteContents(true);
+        delete pPoint->m_HyperlinkList;
+        pPoint->m_HyperlinkList = NULL;
+        delete pPoint;
         return added;
     } else {
         CreateTextPoint_t *pCTP = new CreateTextPoint_t;
@@ -795,7 +791,7 @@ bool squiddio_pi::ShowPOI(Poi * wp) {
 
         int NbrOfLinks = wp->m_HyperlinkList->GetCount();
         if( NbrOfLinks > 0 ) {
-            wxHyperlinkListNode *linknode = wp->m_HyperlinkList->GetFirst();
+            HyperlinkList::compatibility_iterator linknode = wp->m_HyperlinkList->GetFirst();
             while( linknode ) {
                 HyperLinkList_t *l_list = new HyperLinkList_t;
                 wp_link = linknode->GetData();
@@ -815,6 +811,8 @@ bool squiddio_pi::ShowPOI(Poi * wp) {
 }
 
 bool squiddio_pi::HidePOI(Poi * wp) {
+    if (!m_bWaypointsReady) return false;
+
     if(g_OCPN)
         return DeleteSingleWaypoint(wp->m_GUID);
     else {
@@ -838,7 +836,58 @@ void squiddio_pi::UpdateAuiStatus(void) {
     //SetCanvasContextMenuItemViz(m_hide_id, false);
     //SetCanvasContextMenuItemViz(m_show_id, false);
 }
+// OpenCPN's waypoint manager does not exist yet in Init(), nor in LateInit() in
+// kiosk mode. Waypoint and icon calls made before then crash OpenCPN 5.14.0 and
+// are silently ignored by later versions, so nothing is shown until this has run.
+// Returns false if it is still too early.
+bool squiddio_pi::StartWaypoints() {
+    if (m_bWaypointsReady) return true;
+
+    if (!AddCustomWaypointIcon(_img_marina_grn, _T("marina_grn"), _T("Marina")))
+        return false;
+    AddCustomWaypointIcon(_img_anchor_blu, _T("anchor_blu"), _T("Anchorage"));
+    AddCustomWaypointIcon(_img_aton_gry, _T("aton_gry"), _T("AIS ATON Marker"));
+    AddCustomWaypointIcon(_img_aton_ora, _T("aton_ora"), _T("NDBC Buoy"));
+    AddCustomWaypointIcon(_img_aton_yel, _T("aton_yel"), _T("NDBC Ship"));
+    AddCustomWaypointIcon(_img_club_pur, _T("club_pur"), _T("Yacht Club"));
+    AddCustomWaypointIcon(_img_fuelpump_red, _T("fuelpump_red"), _T("Fuel Station"));
+    AddCustomWaypointIcon(_img_pier_yel, _T("pier_yel"), _T("Dock/Pier"));
+    AddCustomWaypointIcon(_img_ramp_azu, _T("ramp_azu"), _T("Boat Ramp"));
+    AddCustomWaypointIcon(_img_ramp_grn, _T("ramp_grn"), _T("Boat Yard"));
+    AddCustomWaypointIcon(_img_moorings_blu, _T("moorings_blu"), _T("Moorings Buoys"));
+    AddCustomWaypointIcon(_img_generic_grn, _T("generic_grn"), _T("Generic POI"));
+
+    AddCustomWaypointIcon(_img_logimg_N, _T("logimg_N"), _T("North"));
+    AddCustomWaypointIcon(_img_logimg_NE, _T("logimg_NE"), _T("North East"));
+    AddCustomWaypointIcon(_img_logimg_E, _T("logimg_E"), _T("East"));
+    AddCustomWaypointIcon(_img_logimg_SE, _T("logimg_SE"), _T("South East"));
+    AddCustomWaypointIcon(_img_logimg_S, _T("logimg_S"), _T("South"));
+    AddCustomWaypointIcon(_img_logimg_SW, _T("logimg_SW"), _T("South West"));
+    AddCustomWaypointIcon(_img_logimg_W, _T("logimg_W"), _T("West"));
+    AddCustomWaypointIcon(_img_logimg_NW, _T("logimg_NW"), _T("North West"));
+    AddCustomWaypointIcon(_img_logimg_C, _T("logimg_C"), _T("Checked in"));
+    AddCustomWaypointIcon(_img_logimg_U, _T("logimg_U"), _T("Unknown heading"));
+
+    m_bWaypointsReady = true;
+    RenderLayers();
+    return true;
+}
+
+void squiddio_pi::OnStartTimer(wxTimerEvent& event) {
+    // Kiosk mode only. Any waypoint in the list proves that the manager exists.
+    // If the user has none, allow OpenCPN 10 s to finish once its window is shown.
+    wxWindow *frame = wxGetTopLevelParent(m_parent_window);
+    if (frame && frame->IsShown()) m_iStartTicks++;
+    if (GetWaypointGUIDArray().GetCount() == 0 && m_iStartTicks < 20) return;
+    if (StartWaypoints()) m_StartTimer.Stop();
+}
+
 void squiddio_pi::LateInit(void){
+    // In kiosk mode this is called before OpenCPN's window is shown
+    wxWindow *frame = wxGetTopLevelParent(m_parent_window);
+    if (!frame || !frame->IsShown() || !StartWaypoints())
+        m_StartTimer.Start(500);
+
     SetCanvasContextMenuItemViz(m_hide_id, false);
     SetCanvasContextMenuItemViz(m_show_id, false);
             
@@ -888,16 +937,11 @@ void squiddio_pi::SwitchPointType(bool bPointType, bool Changed) {
 void squiddio_pi::OnContextMenuItemCallback(int id) {
         
     if (id == m_show_id || id == m_hide_id) {
+        if (local_sq_layer == NULL) return;
         local_sq_layer->SetVisibleOnChart(!local_sq_layer->IsVisibleOnChart());
         RenderLayerContentsOnChart(local_sq_layer, true);
         wxLogMessage(_T("squiddio_pi: toggled layer: ") + local_sq_layer->m_LayerName);
     } else if (id == m_retrieve_id || id == m_update_id) {
-        if (local_sq_layer != NULL) {
-            // hide and delete the current layer
-            local_sq_layer->SetVisibleOnChart(false);
-            RenderLayerContentsOnChart(local_sq_layer, true);
-            pLayerList->DeleteObject(local_sq_layer);
-        }
         m_rgn_to_dld = local_region;
         RefreshLayer();
     } else if (id == m_report_id) {
@@ -915,35 +959,100 @@ void squiddio_pi::OnContextMenuItemCallback(int id) {
 void squiddio_pi::RefreshLayer()
 {
     wxString layerContents;
-    Layer * new_layer = NULL;
+    m_bDownloadCancelled = false;
 
     if (CheckIsOnline())
         layerContents = DownloadLayer(
         _T("/places/download_xml_layers.xml?src=ocpn_plugin&version=")+g_UrlVersion+
         _T("&region=")+ m_rgn_to_dld +
-        _T("&squiddio_id=")+g_Email+_T("&api_key="+g_ApiKey)  
+        _T("&squiddio_id=")+UrlEncode(g_Email)+_T("&api_key=")+UrlEncode(g_ApiKey)
         );
 
     wxString gpxFilePath = layerdir;
     appendOSDirSlash(&gpxFilePath);
     gpxFilePath.Append(_T("SQ_") + m_rgn_to_dld + _T(".gpx"));
 
-    if (layerContents.length() != 0) {
-        if (layerContents.length() > 400) {
-            isLayerUpdate = SaveLayer(layerContents, gpxFilePath);
-            new_layer = LoadLayer(gpxFilePath, m_rgn_to_dld);
-            new_layer->SetVisibleNames(false);
-            RenderLayerContentsOnChart(new_layer, true);
-
-            if (isLayerUpdate)
-                wxLogMessage( _T("squiddio_pi: Local destinations have been updated") );
-        } else
-            wxLogMessage( _T("squiddio_pi: No destinations available for the region") );
-    } else
+    // The POIs already on the chart and on disk are only replaced by good new ones
+    if (m_bDownloadCancelled) {
+        wxLogMessage( _T("squiddio_pi: Download cancelled") );
+    } else if (layerContents.length() == 0) {
         wxLogMessage( _T("squiddio_pi: Server not responding. Check your Internet connection") );
-
+        wxMessageBox( ServerDownMessage() + _T("\n\n") + _("Your saved POIs have not been changed.") );
+    } else if (layerContents.length() < 400 && !layerContents.Strip(wxString::both).StartsWith(_T("<"))) {
+        wxLogMessage( _T("squiddio_pi: No destinations available for the region") );
+        wxMessageBox( layerContents );
+    } else if (!IsValidGpx(layerContents, false)) {
+        // a web page, such as "502 Bad Gateway"
+        wxLogMessage( _T("squiddio_pi: The server returned an error page") );
+        wxMessageBox( ServerDownMessage() + _T("\n\n") + _("Your saved POIs have not been changed.") );
+    } else if (!IsValidGpx(layerContents, true)) {
+        wxLogMessage( _T("squiddio_pi: No destinations available for the region") );
+        wxMessageBox( _("sQuidd.io has no POIs for this region.") + _T("\n\n") + _("Your saved POIs have not been changed.") );
+    } else if (SaveLayer(layerContents, gpxFilePath)) {
+        RemoveLayerFile(gpxFilePath);
+        Layer * new_layer = LoadLayer(gpxFilePath, m_rgn_to_dld);
+        new_layer->SetVisibleNames(false);
+        RenderLayerContentsOnChart(new_layer, true);
+        wxLogMessage( _T("squiddio_pi: Local destinations have been updated") );
+    } else
+        wxMessageBox( _("The downloaded POIs could not be saved.") + _T("\n\n") + _("Your saved POIs have not been changed.") );
 }
 
+// Take the layer loaded from this file off the chart and free it and its POIs
+void squiddio_pi::RemoveLayerFile(const wxString& file_path) {
+    LayerList::iterator it = pLayerList->begin();
+    while (it != pLayerList->end()) {
+        Layer * l = (Layer *) (*it);
+        ++it;
+        if (l->m_LayerFileName != file_path) continue;
+
+        PoiList pois;
+        for (PoiList::iterator p = pPoiMan->GetWaypointList()->begin();
+                p != pPoiMan->GetWaypointList()->end(); ++p)
+            if ((*p)->m_LayerID == l->m_LayerID) pois.Append(*p);
+        for (PoiList::iterator p = pois.begin(); p != pois.end(); ++p) {
+            HidePOI(*p);
+            delete *p;  // also removes it from pPoiMan
+        }
+        if (local_sq_layer == l) local_sq_layer = NULL;
+        pLayerList->DeleteObject(l);
+        delete l;
+    }
+}
+
+// False for a server error page. With need_points, also false if there are no POIs.
+bool squiddio_pi::IsValidGpx(const wxString& contents, bool need_points) {
+    pugi::xml_document doc;
+    const wxScopedCharBuffer buf = contents.ToUTF8();
+    if (!doc.load_buffer(buf.data(), buf.length(), pugi::parse_default, pugi::encoding_utf8))
+        return false;
+    pugi::xml_node gpx = doc.child("gpx");
+    return gpx && (!need_points || gpx.child("wpt"));
+}
+
+// Percent-encode a value for use in a URL or in form data
+wxString squiddio_pi::UrlEncode(const wxString& value) {
+    wxString res;
+    const wxScopedCharBuffer buf = value.ToUTF8();
+    for (size_t i = 0; i < buf.length(); i++) {
+        unsigned char c = buf.data()[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '_' || c == '.' || c == '~')
+            res += (wxChar) c;
+        else
+            res += wxString::Format(_T("%%%02X"), (unsigned int) c);
+    }
+    return res;
+}
+
+wxString squiddio_pi::ServerDownMessage()
+{
+    if (!CheckIsOnline())
+        return _("There is no Internet connection, so the sQuidd.io server cannot be reached.");
+    return _("The sQuidd.io server is not responding. It may be down. Please try again later.");
+}
+
+// Returns the server's reply, empty if it could not be reached
 wxString squiddio_pi::DownloadLayer(wxString url_path) {
 
     wxString res = wxEmptyString;
@@ -956,34 +1065,36 @@ wxString squiddio_pi::DownloadLayer(wxString url_path) {
     {
         wxFile f( fn );
         f.ReadAll( &res );
-        if (f.Length() < 400) {
-            wxMessageBox(res);
-        }    
         f.Close();
-        wxRemoveFile( fn );
     }
     else
         wxLogMessage(_T("Squiddio_pi: unable to connect to host"));
+    m_bDownloadCancelled = (result == OCPN_DL_ABORTED);
+    if (wxFileExists( fn ))
+        wxRemoveFile( fn );
     return res;
 }
 
-
+// Returns true if the layer was saved. If not, an existing file is left as it was.
 bool squiddio_pi::SaveLayer(wxString layerStr, wxString file_path) {
-    // write file to the squiddio directory
-    bool isUpdate = wxFile::Exists(file_path);
-    wxFile gpxFile;
-
-    if (isUpdate)
+    if (wxFile::Exists(file_path))
         wxLogMessage(_T("squiddio_pi: updating existing layer file"));
     else
         wxLogMessage(_T("squiddio_pi: creating new layer file"));
 
-    if (gpxFile.Create(file_path, true)) {
-        gpxFile.Write(layerStr);
-        gpxFile.Close();
-    } else
+    wxString tmp_path = file_path + _T(".tmp");
+    wxFile gpxFile;
+    bool saved = gpxFile.Create(tmp_path, true) && gpxFile.Write(layerStr);
+    if (gpxFile.IsOpened())
+        saved = gpxFile.Close() && saved;
+    if (saved)
+        saved = wxRenameFile(tmp_path, file_path, true);
+    if (!saved) {
         wxLogMessage(_T("squiddio_pi: unable to create layer file"));
-    return isUpdate;
+        if (wxFileExists(tmp_path))
+            wxRemoveFile(tmp_path);
+    }
+    return saved;
 }
 
 bool squiddio_pi::CheckIsOnline()
@@ -1081,17 +1192,18 @@ bool squiddio_pi::RenderGLOverlay(wxGLContext *pcontext, PlugIn_ViewPort *vp)
 }
 
 bool squiddio_pi::RenderOverlayMultiCanvas(wxDC &dc, PlugIn_ViewPort *vp, int canvasIndex) {
-    if ( !vp || m_vp == vp)  return false;
-    m_vp = new PlugIn_ViewPort(*vp);
-    return true;
+    return SaveViewPort(vp);
 }
 
 bool squiddio_pi::RenderGLOverlayMultiCanvas(wxGLContext *pcontext, PlugIn_ViewPort *vp, int canvasIndex) {
-    if ( !vp || m_vp == vp)  return false;
+    return SaveViewPort(vp);
+}
 
-//     m_vp = vp;
-//     if (m_vp) delete m_vp;
-    m_vp = new PlugIn_ViewPort(*vp);
+// Keep one copy of the viewport, for DownloadSatImages()
+bool squiddio_pi::SaveViewPort(PlugIn_ViewPort *vp) {
+    if (!vp) return false;
+    if (m_vp) *m_vp = *vp;
+    else m_vp = new PlugIn_ViewPort(*vp);
     return true;
 }
 

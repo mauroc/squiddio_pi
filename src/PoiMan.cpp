@@ -61,7 +61,7 @@ PoiMan::~PoiMan()
 
     PoiList temp_list;
 
-    wxPoiListNode *node = m_pWayPointList->GetFirst();
+    PoiList::compatibility_iterator node = m_pWayPointList->GetFirst();
     while( node ) {
         Poi *pr = node->GetData();
 
@@ -81,8 +81,7 @@ bool PoiMan::AddRoutePoint(Poi *prp)
     if(!prp)
         return false;
     
-    wxPoiListNode *prpnode = m_pWayPointList->Append(prp);
-    prp->SetManagerListNode( prpnode );
+    m_pWayPointList->Append(prp);
     
     return true;
 }
@@ -92,14 +91,7 @@ bool PoiMan::RemoveRoutePoint(Poi *prp)
     if(!prp)
         return false;
     
-    wxPoiListNode *prpnode = (wxPoiListNode *)prp->GetManagerListNode();
-    
-    if(prpnode) 
-        delete prpnode;
-    else
-        m_pWayPointList->DeleteObject(prp);
-    
-    prp->SetManagerListNode( NULL );
+    m_pWayPointList->DeleteObject(prp);
     
     return true;
 }

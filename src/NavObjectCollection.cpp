@@ -253,7 +253,7 @@ bool GPXCreateWpt( pugi::xml_node node, Poi *pr, unsigned int flags )
     if(flags & OUT_HYPERLINKS ){
         HyperlinkList *linklist = pr->m_HyperlinkList;
         if( linklist && linklist->GetCount() ) {
-            wxHyperlinkListNode *linknode = linklist->GetFirst();
+            HyperlinkList::compatibility_iterator linknode = linklist->GetFirst();
             while( linknode ) {
                 Hyperlink *link = linknode->GetData();
                 
@@ -334,7 +334,7 @@ bool NavObjectCollection1::CreateNavObjGPXPoints( void )
     //    Routepoints that are not in any Route
     //    as indicated by m_bIsolatedMark == false
     
-    wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
+    PoiList::compatibility_iterator node = pPoiMan->GetWaypointList()->GetFirst();
     
     Poi *pr;
     
@@ -369,7 +369,7 @@ bool NavObjectCollection1::AddGPXPointsList( PoiList *pRoutePoints )
 {
     SetRootGPXNode();
     
-    wxPoiListNode* pRoutePointNode = pRoutePoints->GetFirst();
+    PoiList::compatibility_iterator pRoutePointNode = pRoutePoints->GetFirst();
     while (pRoutePointNode) {
         Poi* pRP = pRoutePointNode->GetData();
         AddGPXWaypoint( pRP);
@@ -461,7 +461,7 @@ Poi *NavObjectCollection1::WaypointExists( const wxString& name, double lat, dou
 {
     Poi *pret = NULL;
 //    if( g_bIsNewLayer ) return NULL;
-    wxPoiListNode *node = pPoiMan->GetWaypointList()->GetFirst();
+    PoiList::compatibility_iterator node = pPoiMan->GetWaypointList()->GetFirst();
     bool Exists = false;
     while( node ) {
         Poi *pr = node->GetData();
